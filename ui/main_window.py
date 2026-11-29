@@ -79,8 +79,11 @@ class MainWindow:
 
         self._search_var = tk.StringVar()
         self._search_var.trace_add("write", self._on_search_change)
-        self._search_entry = ttk.Entry(search_frame, textvariable=self._search_var)
+        self._search_entry = ttk.Entry(search_frame, textvariable=self._search_var, width=1)
         self._search_entry.grid(row=0, column=0, sticky="ew")
+        ttk.Button(search_frame, text="Add", command=self._cmd_add).grid(
+            row=0, column=1, padx=(theme.px(8), 0)
+        )
         self._search_hint = tk.Label(
             search_frame, text="Search sessions", fg=theme.DISABLED_FG, bg=theme.SURFACE, font=theme.FONT,
         )
@@ -95,8 +98,8 @@ class MainWindow:
         self._btn_frame = ttk.Frame(self._root)
         self._btn_frame.grid(row=2, column=0, sticky="ew", padx=margin, pady=(theme.px(10), margin))
         gap = theme.px(8)
-        for text, command in (("Add", self._cmd_add), ("Edit", self._cmd_edit), ("Settings", self._cmd_settings)):
-            ttk.Button(self._btn_frame, text=text, command=command).pack(side="left", padx=(0, gap))
+        for kind, command in (("edit", self._cmd_edit), ("settings", self._cmd_settings)):
+            theme.icon_button(self._btn_frame, kind, command).pack(side="left", padx=(0, gap))
         ttk.Button(self._btn_frame, text="Connect", command=self._cmd_connect, style="Accent.TButton").pack(side="right")
         ttk.Button(self._btn_frame, text="Exit", command=self._on_close).pack(side="right", padx=(0, gap))
 

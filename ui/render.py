@@ -157,3 +157,58 @@ def chevron(width: int, height: int, direction: str, color: str, stroke: float, 
         return _coverage(d - stroke / 2)
 
     return _shape(width, height, color, alpha_at)
+
+
+def _tapered_distance(
+    x: float, y: float, a: tuple[float, float], b: tuple[float, float], ra: float, rb: float
+) -> float:
+    """Signed distance to a capsule whose radius changes from ra at a to rb at b."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    t = max(0.0, min(1.0, ((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy)))
+    return math.hypot(x - (a[0] + t * dx), y - (a[1] + t * dy)) - (ra + (rb - ra) * t)
+
+
+def pencil(size: int, color: str) -> bytes:
+    """An edit icon: a diagonal pencil pointing down-left over a baseline."""
+    s = float(size)
+    top, mid, tip = (0.74 * s, 0.26 * s), (0.40 * s, 0.60 * s), (0.25 * s, 0.75 * s)
+    body_r = 0.10 * s
+    line_l, line_r, line_y, line_r_w = (0.20 * s, 0.9 * s), (0.82 * s, 0.9 * s), 0.9 * s, 0.035 * s
+
+    def alpha_at(x: float, y: float) -> float:
+        d = min(
+            _tapered_distance(x, y, top, mid, body_r, body_r),
+            _tapered_distance(x, y, mid, tip, body_r, 0.012 * s),
+            _tapered_distance(x, y, line_l, line_r, line_r_w, line_r_w),
+        )
+        return _coverage(d)
+
+    return _shape(size, size, color, alpha_at)
+
+
+def gear(size: int, color: str, teeth: int = 8) -> bytes:
+    """A settings icon: a toothed wheel with a round hole. Edges come from 4x4
+    supersampling, since the tooth outline has no simple distance formula."""
+    s = float(size)
+    centre = s / 2
+    tooth_r, body_r, hole_r = 0.47 * s, 0.35 * s, 0.15 * s
+    sub = 4
+
+    def inside(x: float, y: float) -> bool:
+        d = math.hypot(x - centre, y - centre)
+        if d < hole_r or d > tooth_r:
+            return False
+        if d <= body_r:
+            return True
+        phase = (math.atan2(y - centre, x - centre) * teeth / (2 * math.pi)) % 1.0 - 0.5
+        return abs(phase) < 0.23
+
+    def alpha_at(x: float, y: float) -> float:
+        hits = 0
+        for i in range(sub):
+            for j in range(sub):
+                if inside(x - 0.5 + (i + 0.5) / sub, y - 0.5 + (j + 0.5) / sub):
+                    hits += 1
+        return hits / (sub * sub)
+
+    return _shape(size, size, color, alpha_at)

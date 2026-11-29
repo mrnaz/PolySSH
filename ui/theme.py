@@ -25,6 +25,7 @@ SECTION_TITLE = "#333333"
 RADIO_OFF = "#666666"
 RADIO_ON = "#333333"
 BADGE = "#eceff4"
+ICON = "#4b5563"
 
 FONT_FAMILY = "Segoe UI"
 FONT = (FONT_FAMILY, 10)
@@ -169,6 +170,10 @@ def _style_buttons(style: ttk.Style) -> None:
         background=[("disabled", BG), ("pressed", BG), ("active", BG)],
     )
 
+    style.layout("Icon.TButton", style.layout("TButton"))
+    style.configure("Icon.TButton", padding=(px(8), px(FIELD_PAD_TOP), px(8), px(FIELD_PAD_BOTTOM)), anchor="center", width=-1)
+    style.map("Icon.TButton", background=[("disabled", BG), ("pressed", BG), ("active", BG)])
+
     default, states = _button_images(
         ACCENT, ACCENT, ACCENT_HOVER, ACCENT_PRESSED, ACCENT_DISABLED, ACCENT_DISABLED, ACCENT_PRESSED
     )
@@ -186,6 +191,27 @@ def _style_buttons(style: ttk.Style) -> None:
         foreground=[("disabled", "#ffffff")],
         background=[("disabled", BG), ("pressed", BG), ("active", BG)],
     )
+
+
+def icon_image(kind: str, color: str = ICON) -> tk.PhotoImage:
+    """A square icon ('edit' or 'settings') as tall as one line of button text,
+    so an icon button ends up exactly as tall as a text button."""
+    size = tkfont.Font(root=_root, font=FONT).metrics("linespace")
+    make = {"edit": render.pencil, "settings": render.gear}[kind]
+    return photo(("icon", kind, color, size), lambda: make(size, color))
+
+
+def icon_button(parent: tk.Misc, kind: str, command) -> ttk.Button:
+    """A button showing only an icon, padded to be as wide as it is tall."""
+    button = ttk.Button(parent, image=icon_image(kind), command=command, style="Icon.TButton")
+    reference = ttk.Button(parent, text="Mg")
+    button.update_idletasks()
+    extra = reference.winfo_reqheight() - button.winfo_reqwidth()
+    reference.destroy()
+    if extra:
+        pad = max(1, px(8) + extra // 2)
+        button.configure(padding=(pad, px(FIELD_PAD_TOP), pad, px(FIELD_PAD_BOTTOM)))
+    return button
 
 
 def _chevron(direction: str, color: str, width: int, height: int, reach: float) -> tk.PhotoImage:
