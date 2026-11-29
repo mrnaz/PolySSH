@@ -41,7 +41,11 @@ class MainWindow:
         self._selected_session: Optional[Session] = None
         self._all_sessions: list[Session] = []
 
-        self._root = tk.Tk()
+        # The class name is what a Linux panel uses to match this window to its
+        # launcher; without it every Tk window is just called "Tk". Tk turns
+        # it into "Polyssh" (first letter capitalised), which is what
+        # install-linux-launcher.sh puts in StartupWMClass.
+        self._root = tk.Tk(className="PolySSH")
         # Keep the window hidden while it is built, sized and centred, so it
         # appears once, finished, instead of flashing up blank and then
         # jumping around as each step runs.

@@ -44,6 +44,14 @@ cd PolySSH
 python PolySSH.py
 ```
 
+## Adding PolySSH to the Linux application menu
+
+```
+sh install-linux-launcher.sh
+```
+
+This writes a launcher for the folder you ran it from, so PolySSH appears in your desktop's menu and can be pinned to a panel or dock. Run it again if you move the folder.
+
 ## Building a standalone Windows executable
 
 ```
