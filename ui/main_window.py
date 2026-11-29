@@ -13,6 +13,7 @@ from ssh import launch_session_with_settings, remove_session_profile
 from ui import theme
 from ui.session_editor import SessionEditor
 from ui.session_list import SessionList
+from version import __version__
 
 if getattr(sys, "frozen", False):
     # PyInstaller's --onefile mode extracts bundled data files to a
@@ -41,7 +42,11 @@ class MainWindow:
         self._all_sessions: list[Session] = []
 
         self._root = tk.Tk()
-        self._root.title("PolySSH")
+        # Keep the window hidden while it is built, sized and centred, so it
+        # appears once, finished, instead of flashing up blank and then
+        # jumping around as each step runs.
+        self._root.withdraw()
+        self._root.title(f"PolySSH v{__version__}")
         self._root.minsize(320, 400)
         theme.apply(self._root)
         self._root.configure(background=theme.BG)
@@ -58,6 +63,9 @@ class MainWindow:
         self._bind_keys()
         self._load_sessions()
         self._restore_selection()
+
+        self._root.update_idletasks()
+        self._root.deiconify()
         self._search_entry.focus_set()
 
     def run(self) -> None:
@@ -73,7 +81,7 @@ class MainWindow:
         margin = theme.px(14)
 
         # Search field, with a placeholder that disappears once you type
-        search_frame = ttk.Frame(self._root)
+        search_frame = self._search_frame = ttk.Frame(self._root)
         search_frame.grid(row=0, column=0, sticky="ew", padx=margin, pady=(margin, theme.px(8)))
         search_frame.columnconfigure(0, weight=1)
 
@@ -83,6 +91,9 @@ class MainWindow:
         self._search_entry.grid(row=0, column=0, sticky="ew")
         ttk.Button(search_frame, text="Add", command=self._cmd_add).grid(
             row=0, column=1, padx=(theme.px(8), 0)
+        )
+        theme.icon_button(search_frame, "settings", self._cmd_settings).grid(
+            row=0, column=2, padx=(theme.px(8), 0)
         )
         self._search_hint = tk.Label(
             search_frame, text="Search sessions", fg=theme.DISABLED_FG, bg=theme.SURFACE, font=theme.FONT,
@@ -98,10 +109,9 @@ class MainWindow:
         self._btn_frame = ttk.Frame(self._root)
         self._btn_frame.grid(row=2, column=0, sticky="ew", padx=margin, pady=(theme.px(10), margin))
         gap = theme.px(8)
-        for kind, command in (("edit", self._cmd_edit), ("settings", self._cmd_settings)):
-            theme.icon_button(self._btn_frame, kind, command).pack(side="left", padx=(0, gap))
+        ttk.Button(self._btn_frame, text="Exit", command=self._on_close).pack(side="left")
         ttk.Button(self._btn_frame, text="Connect", command=self._cmd_connect, style="Accent.TButton").pack(side="right")
-        ttk.Button(self._btn_frame, text="Exit", command=self._on_close).pack(side="right", padx=(0, gap))
+        ttk.Button(self._btn_frame, text="Edit", command=self._cmd_edit).pack(side="right", padx=(0, gap))
 
     def _apply_geometry(self) -> None:
         s = self._settings
@@ -109,7 +119,10 @@ class MainWindow:
         # so a fixed default (or a width saved at another scale) can clip the
         # labels; never open narrower than the buttons need.
         self._root.update_idletasks()
-        min_w = max(320, self._btn_frame.winfo_reqwidth() + 2 * theme.px(14))
+        min_w = max(
+            320,
+            max(self._btn_frame.winfo_reqwidth(), self._search_frame.winfo_reqwidth()) + 2 * theme.px(14),
+        )
         self._root.minsize(min_w, 400)
         width = max(s.window_width, min_w)
         screen_w = self._root.winfo_screenwidth()

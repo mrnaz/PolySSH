@@ -193,21 +193,34 @@ def _style_buttons(style: ttk.Style) -> None:
     )
 
 
-def icon_image(kind: str, color: str = ICON) -> tk.PhotoImage:
-    """A square icon ('edit' or 'settings') as tall as one line of button text,
-    so an icon button ends up exactly as tall as a text button."""
-    size = tkfont.Font(root=_root, font=FONT).metrics("linespace")
+def icon_image(kind: str, size: int, color: str = ICON) -> tk.PhotoImage:
+    """A square icon, 'edit' or 'settings', drawn at the given pixel size."""
     make = {"edit": render.pencil, "settings": render.gear}[kind]
     return photo(("icon", kind, color, size), lambda: make(size, color))
 
 
 def icon_button(parent: tk.Misc, kind: str, command) -> ttk.Button:
-    """A button showing only an icon, padded to be as wide as it is tall."""
-    button = ttk.Button(parent, image=icon_image(kind), command=command, style="Icon.TButton")
+    """A button showing only an icon, exactly as tall as a text button and as
+    wide as it is tall.
+
+    The size is measured, not calculated from the font: a real text button
+    gives the target height, and a button holding a 1-pixel image shows how
+    much of any button is padding and border. That stays right on platforms
+    and display scales where font metrics don't match what the buttons end up
+    drawing (a calculated size came out about 60% too tall on a scaled Linux
+    screen)."""
+    blank = photo(("blank",), lambda: render._encode(1, 1, [b"\x00\x00\x00\x00"]))
     reference = ttk.Button(parent, text="Mg")
-    button.update_idletasks()
-    extra = reference.winfo_reqheight() - button.winfo_reqwidth()
+    probe = ttk.Button(parent, image=blank, style="Icon.TButton")
+    reference.update_idletasks()
+    target = reference.winfo_reqheight()
+    size = max(px(8), target - (probe.winfo_reqheight() - 1))
+    frame_width = probe.winfo_reqwidth() - 1
     reference.destroy()
+    probe.destroy()
+
+    button = ttk.Button(parent, image=icon_image(kind, size), command=command, style="Icon.TButton")
+    extra = target - (size + frame_width)
     if extra:
         pad = max(1, px(8) + extra // 2)
         button.configure(padding=(pad, px(FIELD_PAD_TOP), pad, px(FIELD_PAD_BOTTOM)))

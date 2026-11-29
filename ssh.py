@@ -39,8 +39,15 @@ def is_security_key_file(path: str) -> bool:
 
     The key type sits in the unencrypted public section of the file, so this
     works for passphrase-protected keys too. Anything unreadable or in a
-    different format is treated as an ordinary key."""
+    different format is treated as an ordinary key.
+
+    A public key file (.pub, one line starting with the key type) is accepted
+    too, since it is easy to pick the wrong file of the pair."""
     try:
+        if path.lower().endswith(".pub"):
+            with open(path, "r", encoding="ascii", errors="ignore") as f:
+                fields = f.readline().split()
+            return bool(fields) and fields[0].startswith("sk-")
         with open(path, "rb") as f:
             data = f.read(65536).decode("ascii", errors="ignore")
         body = "".join(line for line in data.splitlines() if line and not line.startswith("-----"))
@@ -109,10 +116,23 @@ def resolve_identity_file(identity_file: str, identity_key_dir: Optional[str]) -
     """
     p = Path(identity_file)
     if p.is_absolute() or len(p.parts) > 1:
-        return str(p.expanduser())
-    if identity_key_dir:
-        return str(Path(identity_key_dir).expanduser() / identity_file)
-    return identity_file
+        resolved = str(p.expanduser())
+    elif identity_key_dir:
+        resolved = str(Path(identity_key_dir).expanduser() / identity_file)
+    else:
+        resolved = identity_file
+    return _private_key_for_security_key(resolved)
+
+
+def _private_key_for_security_key(path: str) -> str:
+    """If a security key's .pub file was picked, use the private key file
+    beside it. ssh given a .pub only looks the key up in an agent, and an
+    agent can't complete the touch or fingerprint step; the private file is
+    what lets ssh talk to the key itself. Ordinary keys are left exactly as
+    chosen."""
+    if path.lower().endswith(".pub") and is_security_key_file(path) and os.path.isfile(path[:-4]):
+        return path[:-4]
+    return path
 
 
 def build_ssh_args(session: Session, identity_key_dir: Optional[str] = None) -> list[str]:
@@ -125,7 +145,16 @@ def build_ssh_args(session: Session, identity_key_dir: Optional[str] = None) -> 
     elif session.auth_method == "keyfile":
         selected = get_selected_identity(session.identity_file)
         if selected:
-            args += ["-o", "IdentitiesOnly=yes", "-i", resolve_identity_file(selected, identity_key_dir)]
+            key_path = resolve_identity_file(selected, identity_key_dir)
+            args += ["-o", "IdentitiesOnly=yes", "-i", key_path]
+            # A security key has to be signed for by ssh itself, which talks
+            # to the key and waits for the touch. If a desktop keyring agent
+            # has picked the key up from ~/.ssh (GNOME Keyring does), ssh
+            # asks the agent first; the agent can't do the touch, refuses,
+            # and ssh then treats that key as already tried and falls
+            # through to a password prompt.
+            if is_security_key_file(key_path) and not key_path.lower().endswith(".pub"):
+                args += ["-o", "IdentityAgent=none"]
 
     if session.proxy_jump:
         args += ["-J", session.proxy_jump]
@@ -349,6 +378,9 @@ def launch_session(
 ) -> None:
     ssh_args = build_ssh_args(session, identity_key_dir)
     color = session.background_color
+    # Windows shows its own security-key dialog, so only the other platforms
+    # need a line in the terminal.
+    notice = None if sys.platform == "win32" else _security_key_notice(session, identity_key_dir)
 
     if sys.platform == "win32":
         _launch_windows(
@@ -357,12 +389,49 @@ def launch_session(
         )
     elif sys.platform == "darwin":
         _launch_macos(
-            session.name, ssh_args, color, font_face, font_size, terminal_cols, terminal_rows
+            session.name, ssh_args, color, font_face, font_size, terminal_cols, terminal_rows, notice
         )
     else:
         _launch_linux(
-            session.name, ssh_args, color, font_face, font_size, terminal_cols, terminal_rows
+            session.name, ssh_args, color, font_face, font_size, terminal_cols, terminal_rows, notice
         )
+
+
+def _security_key_banner() -> str:
+    """The boxed notice shown above ssh, as a printf format string: a blank
+    line, the box (blue, with the heading in amber), and another blank line.
+    Colours are 256-colour codes, which every common terminal supports
+    (Terminal.app has no 24-bit colour)."""
+    amber, blue, reset = r"\033[38;5;214m", r"\033[38;5;39m", r"\033[0m"
+    width = 57
+    inner = width - 2
+    heading = "SECURITY VERIFICATION:"
+    body = "- Please touch your security key when it flashes."
+    margin = " "
+
+    star = blue + "*" + reset
+    edge = margin + blue + "*" * width + reset
+    empty = margin + star + " " * inner + star
+    heading_row = margin + star + "   " + amber + heading + reset + " " * (inner - 3 - len(heading)) + star
+    body_row = margin + star + "   " + blue + body + reset + " " * (inner - 3 - len(body)) + star
+    box = [edge, empty, heading_row, body_row, empty, edge]
+    return r"\n" + r"\n".join(box) + r"\n\n"
+
+
+_SECURITY_KEY_NOTICE = _security_key_banner()
+
+
+def _security_key_notice(session: Session, identity_key_dir: Optional[str]) -> Optional[str]:
+    """A line to print in the new terminal before ssh starts, when the session
+    logs in with a FIDO2 security key. ssh doesn't always say that it is
+    waiting for a touch (on Linux the terminal can sit blank, with only the
+    key itself flashing), so say it ourselves."""
+    if session.auth_method != "keyfile":
+        return None
+    selected = get_selected_identity(session.identity_file)
+    if selected and is_security_key_file(resolve_identity_file(selected, identity_key_dir)):
+        return _SECURITY_KEY_NOTICE
+    return None
 
 
 # ------------------------------------------------------------------
@@ -569,6 +638,7 @@ def _launch_macos(
     font_size: Optional[int],
     terminal_cols: Optional[int],
     terminal_rows: Optional[int],
+    notice: Optional[str] = None,
 ) -> None:
     # Terminal.app's `do script "command"` with no target reliably opens a
     # fresh window and returns a reference to the new tab. The alternative —
@@ -582,6 +652,8 @@ def _launch_macos(
     import shlex
 
     cmd = " ".join(shlex.quote(a) for a in ssh_args)
+    if notice:
+        cmd = f"printf {shlex.quote(notice)}; {cmd}"
 
     script_lines = [
         'tell application "Terminal"',
@@ -636,6 +708,7 @@ def _launch_linux(
     font_size: Optional[int],
     terminal_cols: Optional[int],
     terminal_rows: Optional[int],
+    notice: Optional[str] = None,
 ) -> None:
     for terminal in ("gnome-terminal", "konsole", "xterm"):
         if not shutil.which(terminal):
@@ -653,7 +726,10 @@ def _launch_linux(
                 extra += ["-fs", str(font_size)]
             if terminal_cols and terminal_rows:
                 extra += ["-geometry", f"{terminal_cols}x{terminal_rows}"]
-            subprocess.Popen(["xterm", *extra, "-e", *ssh_args])
+            if notice:
+                subprocess.Popen(["xterm", *extra, "-e", "sh", _write_sh_launcher(ssh_args, color, notice)])
+            else:
+                subprocess.Popen(["xterm", *extra, "-e", *ssh_args])
 
         elif terminal == "gnome-terminal":
             extra = []
@@ -661,16 +737,16 @@ def _launch_linux(
                 extra += [f"--title={title}"]
             if terminal_cols and terminal_rows:
                 extra += [f"--geometry={terminal_cols}x{terminal_rows}"]
-            if color:
-                script = _write_sh_launcher(ssh_args, color)
+            if color or notice:
+                script = _write_sh_launcher(ssh_args, color, notice)
                 subprocess.Popen(["gnome-terminal", *extra, "--", "sh", script])
             else:
                 subprocess.Popen(["gnome-terminal", *extra, "--", *ssh_args])
 
         else:  # konsole — no reliable CLI size or font args
             sep = ["-e"]
-            if color:
-                script = _write_sh_launcher(ssh_args, color)
+            if color or notice:
+                script = _write_sh_launcher(ssh_args, color, notice)
                 subprocess.Popen([terminal, *sep, "sh", script])
             else:
                 subprocess.Popen([terminal, *sep, *ssh_args])
@@ -683,13 +759,21 @@ def _launch_linux(
     )
 
 
-def _write_sh_launcher(ssh_args: list[str], color: str) -> str:
-    """Temporary shell script that sets the terminal background via OSC 11."""
+def _write_sh_launcher(ssh_args: list[str], color: Optional[str], notice: Optional[str] = None) -> str:
+    """Temporary shell script that sets the terminal background via OSC 11
+    and/or prints a notice, then runs ssh."""
     import shlex
     cmd = " ".join(shlex.quote(a) for a in ssh_args)
+    lines = ["#!/bin/sh"]
+    if color:
+        lines.append(f"printf '\\033]11;{color}\\007'")
+    if notice:
+        lines.append(f"printf {shlex.quote(notice)}")
+    lines.append(cmd)
     # Delete itself after the ssh session ends, rather than leaving one
     # stray temp script behind per colored connection forever.
-    script = f"#!/bin/sh\nprintf '\\033]11;{color}\\007'\n{cmd}\nrm -f -- \"$0\"\n"
+    lines.append('rm -f -- "$0"')
+    script = "\n".join(lines) + "\n"
 
     fd, path = tempfile.mkstemp(suffix=".sh", prefix="polyssh_")
     with os.fdopen(fd, "w", encoding="utf-8") as f:
