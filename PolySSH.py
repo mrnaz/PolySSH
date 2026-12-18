@@ -24,7 +24,13 @@ if getattr(sys, "frozen", False) and sys.stderr is None:
     sys.stdout = open(_log_dir / "stdout.log", "a", encoding="utf-8")
     sys.stderr = open(_log_dir / "stderr.log", "a", encoding="utf-8")
 
-sys.path.insert(0, str(BASE_DIR))
+FROZEN = getattr(sys, "frozen", False)
+
+# Only when running from source. The exe carries its modules inside itself;
+# putting its folder on the import path would let any same-named .py file
+# lying next to it (in Downloads, say) be executed.
+if not FROZEN:
+    sys.path.insert(0, str(BASE_DIR))
 
 from database import Database
 from logger import setup_logger
@@ -163,8 +169,11 @@ def main() -> None:
         mb.showerror("Startup Error", f"Failed to create {APP_DIR}:\n{e}")
         sys.exit(1)
 
+    # Old installs kept these next to the program. The exe never adopts them:
+    # a sessions.db or settings.json planted beside a download would otherwise
+    # become the user's own.
     _migrate_legacy_file(
-        [BASE_DIR / "sessions.db", Path.home() / ".ssh" / "sessions.db"], DB_PATH
+        ([] if FROZEN else [BASE_DIR / "sessions.db"]) + [Path.home() / ".ssh" / "sessions.db"], DB_PATH
     )
     try:
         db = Database(DB_PATH)
@@ -174,7 +183,7 @@ def main() -> None:
         sys.exit(1)
 
     _migrate_legacy_file(
-        [BASE_DIR / "settings.json", Path.home() / ".ssh" / "settings.json"], SETTINGS_PATH
+        ([] if FROZEN else [BASE_DIR / "settings.json"]) + [Path.home() / ".ssh" / "settings.json"], SETTINGS_PATH
     )
     settings_mgr = SettingsManager(SETTINGS_PATH)
 

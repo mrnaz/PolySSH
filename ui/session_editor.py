@@ -4,7 +4,10 @@ from tkinter import ttk, colorchooser, filedialog, messagebox
 from typing import Callable, Optional
 
 from models import Session
-from ssh import DEFAULT_IDENTITY_MARKER, HostKeyChangedError, find_ssh, forget_host_key, test_connection
+from ssh import (
+    DEFAULT_IDENTITY_MARKER, HostKeyChangedError, InvalidSessionError,
+    find_ssh, forget_host_key, test_connection, validate_session,
+)
 from ui import center_on_parent, render, section_header, theme
 
 
@@ -385,7 +388,7 @@ class SessionEditor(tk.Toplevel):
                 for i, f in enumerate(self._identity_files)
             )
 
-        return Session(
+        session = Session(
             id=self._session.id if self._session else None,
             name=name,
             folder=self._vars["folder"].get().strip() or None,
@@ -400,6 +403,12 @@ class SessionEditor(tk.Toplevel):
             speed_dial=self._speed_dial_labels[self._speed_dial_var.get()],
             created_at=self._session.created_at if self._session else None,
         )
+        try:
+            validate_session(session)
+        except InvalidSessionError as e:
+            messagebox.showwarning("Validation", str(e), parent=self)
+            return None
+        return session
 
     def _save(self) -> None:
         session = self._build_session()

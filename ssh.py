@@ -24,8 +24,81 @@ else:
 _ICON_PATH = _BASE_DIR / "assets" / "icon.png"
 
 
+def find_program(name: str) -> Optional[str]:
+    """The full path of a program found in PATH, and nowhere else.
+
+    Windows' own search (and shutil.which) also looks in the current folder
+    and the folder PolySSH.exe is in, ahead of PATH. For a downloaded exe
+    that is the Downloads folder, where any stray wt.exe or ssh.exe would be
+    run in place of the real one."""
+    if os.path.dirname(name):  # the user spelled out a path themselves
+        return name if os.path.isfile(name) else None
+    extensions = [""]
+    if sys.platform == "win32" and not os.path.splitext(name)[1]:
+        extensions = [".exe", ".com"]
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        folder = folder.strip('"')
+        if not os.path.isabs(folder):
+            continue
+        for extension in extensions:
+            candidate = os.path.join(folder, name + extension)
+            # lexists, not isfile: wt.exe is a Store app alias that can't be stat'ed
+            if os.path.lexists(candidate) and not os.path.isdir(candidate):
+                if sys.platform == "win32" or os.access(candidate, os.X_OK):
+                    return candidate
+    return None
+
+
 def find_ssh() -> Optional[str]:
-    return shutil.which("ssh")
+    return find_program("ssh")
+
+
+def _ssh_program() -> str:
+    """What to put at the front of an ssh command line. Windows gets the full
+    path (see find_program); elsewhere the shell's PATH lookup is already safe."""
+    if sys.platform != "win32":
+        return "ssh"
+    path = find_ssh()
+    if not path:
+        raise RuntimeError("ssh was not found in PATH.")
+    return path
+
+
+class InvalidSessionError(RuntimeError):
+    """A session field holds something that must not reach a command line."""
+
+
+# Allow-lists, not block-lists: a value is used only if every character is one
+# that belongs there. None may start with "-", which ssh would read as an option.
+_HOSTNAME = re.compile(r"[\w\[:][\w.:%\[\]-]*")
+_USERNAME = re.compile(r"[\w.\\][\w.@\\$-]*")
+_COLOR = re.compile(r"#[0-9A-Fa-f]{6}")
+
+
+def _check_host(hostname: Optional[str], port: object) -> None:
+    if not _HOSTNAME.fullmatch(hostname or ""):
+        raise InvalidSessionError(f"Hostname has characters that aren't allowed: {hostname!r}")
+    if not isinstance(port, int) or not 1 <= port <= 65535:
+        raise InvalidSessionError(f"Port must be a number between 1 and 65535: {port!r}")
+
+
+def validate_session(session: Session) -> None:
+    """Refuse a session whose fields could be read as options or commands.
+    Checked here, not only in the editor, because the database can be synced,
+    shared or edited by hand."""
+    _check_host(session.hostname, session.port)
+    if session.username and not _USERNAME.fullmatch(session.username):
+        raise InvalidSessionError(f"Username has characters that aren't allowed: {session.username!r}")
+    if session.proxy_jump:
+        for hop in session.proxy_jump.split(","):
+            hop = hop.strip()
+            if hop.startswith("ssh://"):
+                hop = hop[len("ssh://"):]
+            user, at, host = hop.rpartition("@")
+            if not _HOSTNAME.fullmatch(host) or (at and not _USERNAME.fullmatch(user)):
+                raise InvalidSessionError(f"ProxyJump isn't a valid jump host list: {session.proxy_jump!r}")
+    if session.background_color and not _COLOR.fullmatch(session.background_color):
+        raise InvalidSessionError(f"Background colour must look like #1a2b3c: {session.background_color!r}")
 
 
 DEFAULT_IDENTITY_MARKER = "*"
@@ -136,7 +209,8 @@ def _private_key_for_security_key(path: str) -> str:
 
 
 def build_ssh_args(session: Session, identity_key_dir: Optional[str] = None) -> list[str]:
-    args: list[str] = ["ssh"]
+    validate_session(session)
+    args: list[str] = [_ssh_program()]
 
     # "local" adds nothing on purpose: ssh's own behaviour (agent, ~/.ssh/config,
     # default keys, then a password prompt) is exactly what that method means.
@@ -166,7 +240,7 @@ def build_ssh_args(session: Session, identity_key_dir: Optional[str] = None) -> 
     if session.username:
         target = f"{session.username}@{target}"
 
-    args.append(target)
+    args += ["--", target]  # nothing after "--" is ever read as an option
     return args
 
 
@@ -183,6 +257,7 @@ def _host_key_names(session: Session) -> list[str]:
     resolves to are included too, because ssh may have saved those separately.
     """
     host, port = session.hostname, session.port
+    _check_host(host, port)
     aliased = False
     ssh = find_ssh()
     if ssh:
@@ -191,7 +266,7 @@ def _host_key_names(session: Session) -> list[str]:
             kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
         try:
             out = subprocess.run(
-                [ssh, "-G", "-p", str(port), host],
+                [ssh, "-G", "-p", str(port), "--", host],
                 capture_output=True, text=True, timeout=10, **kwargs,
             ).stdout
             config = {}
@@ -230,7 +305,7 @@ def forget_host_key(session: Session, known_hosts_file: Optional[str] = None) ->
 
     Returns the names that were actually removed (empty if nothing was
     saved). Raises RuntimeError if ssh-keygen is missing or fails."""
-    keygen = shutil.which("ssh-keygen")
+    keygen = find_program("ssh-keygen")
     if not keygen:
         raise RuntimeError("ssh-keygen was not found in PATH.")
 
@@ -275,7 +350,9 @@ def test_connection(
     args = [
         ssh_args[0],
         "-o", "BatchMode=yes",
-        "-o", "StrictHostKeyChecking=accept-new",
+        # A test must never save a host key: trusting a new server is the
+        # user's decision, made at ssh's own prompt on Connect.
+        "-o", "StrictHostKeyChecking=yes",
         "-o", f"ConnectTimeout={timeout}",
         *ssh_args[1:],
         "exit",
@@ -317,9 +394,14 @@ def test_connection(
     stderr = (result.stderr or "").strip() or f"ssh exited with code {result.returncode}."
 
     lowered = stderr.lower()
-    if "host identification has changed" in lowered or "host key verification failed" in lowered:
+    if "host identification has changed" in lowered:
         raise HostKeyChangedError(
             f"The host key for {session.hostname} doesn't match the one saved in known_hosts."
+        )
+    if "host key is known for" in lowered:
+        raise RuntimeError(
+            f"The host key for {session.hostname} hasn't been verified on this computer yet.\n\n"
+            "Use Connect once to check and accept it, then test again."
         )
 
     if "permission denied" in stderr.lower():
@@ -375,6 +457,7 @@ def launch_session(
     font_size: Optional[int] = None,
     terminal_cols: Optional[int] = None,
     terminal_rows: Optional[int] = None,
+    terminal_command: Optional[str] = None,
 ) -> None:
     ssh_args = build_ssh_args(session, identity_key_dir)
     color = session.background_color
@@ -393,7 +476,7 @@ def launch_session(
         )
     else:
         _launch_linux(
-            session.name, ssh_args, color, font_face, font_size, terminal_cols, terminal_rows, notice
+            session.name, ssh_args, color, terminal_cols, terminal_rows, notice, terminal_command
         )
 
 
@@ -448,6 +531,7 @@ def launch_session_with_settings(session: Session, settings) -> None:
         font_size=settings.font_size,
         terminal_cols=settings.terminal_cols,
         terminal_rows=settings.terminal_rows,
+        terminal_command=settings.terminal_command,
     )
 
 
@@ -478,7 +562,13 @@ def _launch_windows(
     # simultaneously open tabs never share a profile and can't interfere
     # with each other. This stays a Windows-only mechanism confined to this
     # function.
-    cmd = ["wt", "-w", "polyssh", "new-tab"]
+    wt = find_program("wt")
+    if not wt:
+        raise RuntimeError(
+            "Windows Terminal (wt) was not found.\n"
+            "Install Windows Terminal from the Microsoft Store."
+        )
+    cmd = [wt, "-w", "polyssh", "new-tab"]
 
     if title:
         # Without --suppressApplicationTitle, the remote shell's own prompt
@@ -486,34 +576,31 @@ def _launch_windows(
         # sequence) overwrites this the moment the session becomes
         # interactive — confirmed directly: identical launch with vs.
         # without the flag showed the title surviving only with it present.
-        cmd += ["--title", title, "--suppressApplicationTitle"]
+        cmd += ["--title", _wt_title(title), "--suppressApplicationTitle"]
 
     if session_id is not None:
         profile_guid = _ensure_session_profile(session_id, font_face, font_size, color)
         if profile_guid:
             cmd += ["-p", profile_guid]
 
-    ps_cmd = "& " + " ".join(_ps1_quote(a) for a in ssh_args)
+    # ssh is run directly, one argument per argument. There is deliberately no
+    # shell in between: nothing in a path or name can be interpreted as code.
+    cmd += ["--", *(_wt_argument(a) for a in ssh_args)]
 
-    # wt splits its command line on unescaped ';' even inside quoted
-    # arguments, which mangles the -Command string. Escape any literal ';'
-    # so wt passes it through intact instead of treating it as a separator
-    # between wt subcommands.
-    ps_cmd = ps_cmd.replace(";", "\\;")
-
-    cmd += ["--", "powershell", "-Command", ps_cmd]
-
-    try:
-        subprocess.Popen(cmd)
-    except FileNotFoundError:
-        raise RuntimeError(
-            "Windows Terminal (wt) was not found.\n"
-            "Install Windows Terminal from the Microsoft Store."
-        )
+    subprocess.Popen(cmd)
 
 
-def _ps1_quote(s: str) -> str:
-    return "'" + s.replace("'", "''") + "'"
+def _wt_argument(value: str) -> str:
+    """wt treats ';' as "start another command", even inside quotes, unless
+    it is written as '\\;'."""
+    return value.replace(";", "\\;")
+
+
+def _wt_title(name: str) -> str:
+    """A session name made safe for the tab title: no control characters, no
+    ';' and no leading '-' that wt would take for an option."""
+    title = "".join(c for c in name if c.isprintable()).replace(";", ",").lstrip("-")
+    return title or "PolySSH"
 
 
 _POLYSSH_WT_NAMESPACE = uuid.UUID("d2f6a6d2-8f0a-4c1e-9a9b-2f6a6d2d2f6a")
@@ -561,6 +648,7 @@ def _ensure_session_profile(
     guid = _session_profile_guid(session_id)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
+        original = json.loads(json.dumps(data))
         profile_list = data.setdefault("profiles", {}).setdefault("list", [])
 
         profile = next((p for p in profile_list if p.get("guid") == guid), None)
@@ -594,7 +682,16 @@ def _ensure_session_profile(
         else:
             profile.pop("icon", None)
 
-        path.write_text(json.dumps(data, indent=4), encoding="utf-8")
+        # Keeps the tab title PolySSH gives it. Set in the profile as well as
+        # on the command line, because wt forgets a command-line-only setting
+        # when it reloads settings.json.
+        profile["suppressApplicationTitle"] = True
+
+        # Windows Terminal reloads when this file changes, and a reload at the
+        # moment a tab opens can undo that tab's settings. Most connects change
+        # nothing here, so only write when something actually differs.
+        if data != original:
+            path.write_text(json.dumps(data, indent=4), encoding="utf-8")
         return guid
     except Exception:
         return None
@@ -699,84 +796,130 @@ def _hex_to_applescript_rgb(hex_color: str) -> tuple[int, int, int]:
 # ------------------------------------------------------------------
 # Linux
 # ------------------------------------------------------------------
+#
+# Every connection runs through one small shell script (written below) that
+# does everything PolySSH controls: the window title, the background colour,
+# the security-key banner, running ssh, and keeping the window open if ssh
+# itself fails. The terminal's only job is to run `sh script`, so what differs
+# between terminals is just the few words in front of that command.
+
+# (executable, arguments placed before the command, window-size option or None).
+# The first one installed is used. Only gnome-terminal has been run so far; the
+# others follow each terminal's documented command line. A terminal that is not
+# listed can be set in Settings instead of being added here.
+_LINUX_TERMINALS = [
+    ("gnome-terminal", ["--"], ["--geometry={cols}x{rows}"]),
+    ("konsole", ["-e"], None),
+    ("xfce4-terminal", ["-x"], ["--geometry={cols}x{rows}"]),
+    ("mate-terminal", ["-x"], ["--geometry={cols}x{rows}"]),
+    ("x-terminal-emulator", ["-e"], None),
+    ("xterm", ["-e"], ["-geometry", "{cols}x{rows}"]),
+]
+
+
+def _linux_terminal_command(
+    script: str,
+    terminal_cols: Optional[int],
+    terminal_rows: Optional[int],
+    terminal_command: Optional[str],
+) -> Optional[list[str]]:
+    """The command that opens a terminal running the launcher script, or None
+    if no known terminal is installed. A terminal command set in Settings
+    (for example "alacritty -e") wins over the built-in list; if that one
+    can't be found it is an error, not a silent fallback, so a typo shows."""
+    import shlex
+
+    run = ["sh", script]
+    if terminal_command and terminal_command.strip():
+        try:
+            custom = shlex.split(terminal_command)
+        except ValueError as e:
+            raise RuntimeError(f"The terminal command in Settings can't be read: {e}")
+        program = find_program(custom[0]) if custom else None
+        if not program:
+            raise RuntimeError(
+                f"The terminal command in Settings was not found: {terminal_command.strip()}"
+            )
+        return [program, *custom[1:], *run]
+
+    for name, before, size_option in _LINUX_TERMINALS:
+        program = find_program(name)
+        if not program:
+            continue
+        size: list[str] = []
+        if size_option and terminal_cols and terminal_rows:
+            size = [part.format(cols=terminal_cols, rows=terminal_rows) for part in size_option]
+        return [program, *size, *before, *run]
+    return None
+
 
 def _launch_linux(
     title: Optional[str],
     ssh_args: list[str],
     color: Optional[str],
-    font_face: Optional[str],
-    font_size: Optional[int],
     terminal_cols: Optional[int],
     terminal_rows: Optional[int],
     notice: Optional[str] = None,
+    terminal_command: Optional[str] = None,
 ) -> None:
-    for terminal in ("gnome-terminal", "konsole", "xterm"):
-        if not shutil.which(terminal):
-            continue
-
-        if terminal == "xterm":
-            extra: list[str] = []
-            if title:
-                extra += ["-title", title]
-            if color:
-                extra += ["-bg", color]
-            if font_face:
-                extra += ["-fa", font_face]
-            if font_size:
-                extra += ["-fs", str(font_size)]
-            if terminal_cols and terminal_rows:
-                extra += ["-geometry", f"{terminal_cols}x{terminal_rows}"]
-            if notice:
-                subprocess.Popen(["xterm", *extra, "-e", "sh", _write_sh_launcher(ssh_args, color, notice)])
-            else:
-                subprocess.Popen(["xterm", *extra, "-e", *ssh_args])
-
-        elif terminal == "gnome-terminal":
-            extra = []
-            if title:
-                extra += [f"--title={title}"]
-            if terminal_cols and terminal_rows:
-                extra += [f"--geometry={terminal_cols}x{terminal_rows}"]
-            if color or notice:
-                script = _write_sh_launcher(ssh_args, color, notice)
-                subprocess.Popen(["gnome-terminal", *extra, "--", "sh", script])
-            else:
-                subprocess.Popen(["gnome-terminal", *extra, "--", *ssh_args])
-
-        else:  # konsole — no reliable CLI size or font args
-            sep = ["-e"]
-            if color or notice:
-                script = _write_sh_launcher(ssh_args, color, notice)
-                subprocess.Popen([terminal, *sep, "sh", script])
-            else:
-                subprocess.Popen([terminal, *sep, *ssh_args])
-
-        return
-
-    raise RuntimeError(
-        "No terminal emulator found.\n"
-        "Please install GNOME Terminal, Konsole, or XTerm."
-    )
+    script = _write_sh_launcher(ssh_args, title, color, notice)
+    try:
+        command = _linux_terminal_command(script, terminal_cols, terminal_rows, terminal_command)
+        if command is None:
+            raise RuntimeError(
+                "No terminal emulator found.\n"
+                "Install one (GNOME Terminal, Konsole, XFCE Terminal, MATE Terminal or XTerm), "
+                "or enter your terminal's command in Settings."
+            )
+        subprocess.Popen(command)
+    except Exception:
+        try:
+            os.remove(script)
+        except OSError:
+            pass
+        raise
 
 
-def _write_sh_launcher(ssh_args: list[str], color: Optional[str], notice: Optional[str] = None) -> str:
-    """Temporary shell script that sets the terminal background via OSC 11
-    and/or prints a notice, then runs ssh."""
+def _write_sh_launcher(
+    ssh_args: list[str],
+    title: Optional[str],
+    color: Optional[str],
+    notice: Optional[str] = None,
+) -> str:
+    """Write the temporary shell script a terminal runs for one connection:
+    set the window title and background (terminal escape sequences, which
+    every common terminal understands), print the notice, run ssh, and hold
+    the window open if ssh could not connect."""
     import shlex
+
     cmd = " ".join(shlex.quote(a) for a in ssh_args)
-    lines = ["#!/bin/sh"]
+    lines = [
+        "#!/bin/sh",
+        # The shell has already opened this file, so deleting it now is safe
+        # and leaves nothing behind however the window ends up closed.
+        'rm -f -- "$0"',
+    ]
+    if title:
+        lines.append(f"printf '\\033]0;%s\\007' {shlex.quote(title)}")
     if color:
         lines.append(f"printf '\\033]11;{color}\\007'")
     if notice:
         lines.append(f"printf {shlex.quote(notice)}")
-    lines.append(cmd)
-    # Delete itself after the ssh session ends, rather than leaving one
-    # stray temp script behind per colored connection forever.
-    lines.append('rm -f -- "$0"')
-    script = "\n".join(lines) + "\n"
+    lines += [
+        cmd,
+        "status=$?",
+        # 255 is ssh's own code for failing to connect or log in. Any other
+        # code belongs to the remote session (say, a last command that failed)
+        # and must not keep the window open.
+        'if [ "$status" -eq 255 ]; then',
+        "  printf '\\nssh could not connect (exit code 255).\\nPress Enter to close. '",
+        "  read -r _",
+        "fi",
+        'exit "$status"',
+    ]
 
     fd, path = tempfile.mkstemp(suffix=".sh", prefix="polyssh_")
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(script)
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(lines) + "\n")
     os.chmod(path, 0o700)
     return path

@@ -1,3 +1,4 @@
+import sys
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from typing import Optional
@@ -80,6 +81,14 @@ class SettingsDialog(tk.Toplevel):
         ).grid(row=row, column=1, sticky="w", **_PAD)
         row += 1
 
+        self._terminal_command_var = tk.StringVar()
+        if sys.platform.startswith("linux"):
+            ttk.Label(content, text="Terminal Command:").grid(row=row, column=0, sticky="e", **_PAD)
+            ttk.Entry(content, textvariable=self._terminal_command_var).grid(
+                row=row, column=1, sticky="ew", **_PAD
+            )
+            row += 1
+
         ttk.Label(content, text="(leave blank to use terminal defaults)", foreground=theme.FG_MUTED).grid(
             row=row, column=1, sticky="w", padx=6, pady=(0, 6)
         )
@@ -126,6 +135,7 @@ class SettingsDialog(tk.Toplevel):
         self._font_size_var.set(str(s.font_size) if s.font_size else "")
         self._cols_var.set(str(s.terminal_cols) if s.terminal_cols else "")
         self._rows_var.set(str(s.terminal_rows) if s.terminal_rows else "")
+        self._terminal_command_var.set(s.terminal_command or "")
         self._key_dir_var.set(s.identity_key_dir or "")
 
     def _browse_key_dir(self) -> None:
@@ -175,6 +185,7 @@ class SettingsDialog(tk.Toplevel):
         s.font_size         = _parse_int(self._font_size_var.get(), 6,  72)
         s.terminal_cols     = _parse_int(self._cols_var.get(),     40, 500)
         s.terminal_rows     = _parse_int(self._rows_var.get(),     10, 200)
+        s.terminal_command  = self._terminal_command_var.get().strip() or None
         s.identity_key_dir  = self._key_dir_var.get().strip() or None
         self._settings_mgr.save()
         self.destroy()

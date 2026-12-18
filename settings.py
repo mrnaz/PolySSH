@@ -13,6 +13,7 @@ class Settings:
     font_size: Optional[int] = None
     terminal_cols: Optional[int] = None
     terminal_rows: Optional[int] = None
+    terminal_command: Optional[str] = None
     identity_key_dir: Optional[str] = "~/.ssh"
 
 

@@ -23,8 +23,10 @@ Built and maintained by Accel IT.
 | Platform | Status |
 |----------|--------|
 | Windows 10/11 | Primary platform, fully tested. Uses Windows Terminal. |
-| Linux | Implemented (xterm, gnome-terminal, konsole) but only code-reviewed so far. |
+| Linux | Tested on Linux Mint with GNOME Terminal. Konsole, XFCE Terminal, MATE Terminal and XTerm are supported but untested. Any other terminal can be set in Settings. |
 | macOS | Implemented (Terminal.app via AppleScript) but untested. |
+
+On Linux, PolySSH uses the first of GNOME Terminal, Konsole, XFCE Terminal, MATE Terminal, your system's default terminal (`x-terminal-emulator`) and XTerm that it finds. To use a different one, enter its command (for example `alacritty -e`) as **Terminal Command** in Settings.
 
 Bug reports and fixes for Linux and macOS are especially welcome.
 
