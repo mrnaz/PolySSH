@@ -6,6 +6,7 @@ from typing import Optional
 from database import Database
 from export_sites import export_filezilla, export_generic_uri, export_winscp
 from settings import SettingsManager
+from ssh import portable_path
 from ui import center_on_parent, section_header, theme
 
 _PAD = {"padx": 6, "pady": 4}
@@ -143,7 +144,7 @@ class SettingsDialog(tk.Toplevel):
         initial = os.path.expanduser(self._key_dir_var.get().strip() or "~")
         path = filedialog.askdirectory(title="Select Key Directory", parent=self, initialdir=initial)
         if path:
-            self._key_dir_var.set(path)
+            self._key_dir_var.set(portable_path(path))
 
     def _export_sites(self) -> None:
         fmt = self._export_format_var.get()
@@ -186,7 +187,7 @@ class SettingsDialog(tk.Toplevel):
         s.terminal_cols     = _parse_int(self._cols_var.get(),     40, 500)
         s.terminal_rows     = _parse_int(self._rows_var.get(),     10, 200)
         s.terminal_command  = self._terminal_command_var.get().strip() or None
-        s.identity_key_dir  = self._key_dir_var.get().strip() or None
+        s.identity_key_dir  = portable_path(self._key_dir_var.get()) or None
         self._settings_mgr.save()
         self.destroy()
 

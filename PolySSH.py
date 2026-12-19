@@ -1,4 +1,3 @@
-import shutil
 import sys
 import tkinter as tk
 import tkinter.messagebox as mb
@@ -41,30 +40,6 @@ from ui.main_window import MainWindow
 APP_DIR = Path.home() / ".polyssh"
 DB_PATH = APP_DIR / "sessions.db"
 SETTINGS_PATH = APP_DIR / "settings.json"
-
-
-def _migrate_legacy_file(legacy_candidates: list[Path], new_path: Path) -> None:
-    """sessions.db and settings.json have lived in two places before this:
-    next to the app itself originally, then briefly in ~/.ssh alongside the
-    keys they reference. Both were convenient but not quite right: ~/.ssh
-    is OpenSSH's own directory by convention, not a general app-data
-    folder, and mixing PolySSH's state into it risks tooling that treats
-    ~/.ssh's contents as disposable/regenerable (key rotation scripts,
-    dev-container provisioning) accidentally wiping curated session data
-    along with keys. ~/.polyssh is PolySSH's own namespace that nothing
-    else has any reason to touch. Identity keys themselves are unaffected
-    and stay wherever identity_key_dir points (~/.ssh by default), since
-    those are genuinely shared with other tools."""
-    if new_path.exists():
-        return
-    for legacy_path in legacy_candidates:
-        if legacy_path.exists():
-            try:
-                APP_DIR.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(legacy_path), str(new_path))
-            except Exception:
-                pass
-            return
 
 
 def _dial_argument(args: list[str]) -> Optional[str]:
@@ -155,13 +130,8 @@ def main() -> None:
         sys.exit(1)
 
     # On a machine that's never run PolySSH before, ~/.polyssh doesn't exist
-    # yet and there's nothing to migrate — _migrate_legacy_file only creates
-    # it as a side effect of actually moving a legacy file, so a genuinely
-    # fresh install would otherwise hit Database(DB_PATH) trying to open a
-    # file inside a directory that was never created. Ensure it exists
-    # unconditionally first; Database's own CREATE TABLE IF NOT EXISTS and
-    # SettingsManager's exists()-check both already handle a missing file
-    # correctly on their own, so this is the one missing piece.
+    # yet. Database and SettingsManager each cope with a missing file, but not
+    # with a missing folder, so create it first.
     try:
         APP_DIR.mkdir(parents=True, exist_ok=True)
     except Exception as e:
@@ -169,12 +139,6 @@ def main() -> None:
         mb.showerror("Startup Error", f"Failed to create {APP_DIR}:\n{e}")
         sys.exit(1)
 
-    # Old installs kept these next to the program. The exe never adopts them:
-    # a sessions.db or settings.json planted beside a download would otherwise
-    # become the user's own.
-    _migrate_legacy_file(
-        ([] if FROZEN else [BASE_DIR / "sessions.db"]) + [Path.home() / ".ssh" / "sessions.db"], DB_PATH
-    )
     try:
         db = Database(DB_PATH)
     except Exception as e:
@@ -182,9 +146,6 @@ def main() -> None:
         mb.showerror("Database Error", f"Failed to open sessions database:\n{e}")
         sys.exit(1)
 
-    _migrate_legacy_file(
-        ([] if FROZEN else [BASE_DIR / "settings.json"]) + [Path.home() / ".ssh" / "settings.json"], SETTINGS_PATH
-    )
     settings_mgr = SettingsManager(SETTINGS_PATH)
 
     dial = _dial_argument(sys.argv[1:])

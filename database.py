@@ -1,4 +1,3 @@
-import shutil
 import sqlite3
 from pathlib import Path
 from typing import Optional
@@ -45,61 +44,7 @@ class Database:
     def _init(self) -> None:
         with self._connect() as conn:
             conn.execute(_SCHEMA)
-            # Migrate existing databases that predate background_color.
-            cols = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
-            if "background_color" not in cols:
-                conn.execute("ALTER TABLE sessions ADD COLUMN background_color TEXT")
-        self._migrate_auth_methods()
-        with self._connect() as conn:
-            cols = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
-            if "speed_dial" not in cols:
-                conn.execute("ALTER TABLE sessions ADD COLUMN speed_dial INTEGER")
             conn.execute(_SPEED_DIAL_INDEX)
-
-    def _migrate_auth_methods(self) -> None:
-        """Older databases allowed password/default/identity/fido2 and the
-        CHECK constraint can't be altered in place, so the table is rebuilt:
-        password stays, a session with no key file becomes 'local' (ssh's own
-        default keys), and anything with a key file becomes 'keyfile'. The
-        original file is copied aside first, once."""
-        with self._connect() as conn:
-            row = conn.execute(
-                "SELECT sql FROM sqlite_master WHERE type='table' AND name='sessions'"
-            ).fetchone()
-            if row is None or "'keyfile'" in row[0]:
-                return
-
-        shutil.copy2(self._path, self._path.with_name(self._path.name + ".pre-auth-migration.bak"))
-
-        new_table = _SCHEMA.replace("CREATE TABLE IF NOT EXISTS sessions", "CREATE TABLE sessions_new")
-        conn = self._connect()
-        try:
-            conn.executescript(
-                f"""
-                BEGIN;
-                {new_table};
-                INSERT INTO sessions_new
-                    (id, name, folder, hostname, port, username, auth_method,
-                     identity_file, proxy_jump, sort_order, background_color,
-                     created_at, updated_at)
-                SELECT id, name, folder, hostname, port, username,
-                       CASE WHEN auth_method = 'password' THEN 'password'
-                            WHEN identity_file IS NULL OR TRIM(identity_file) = '' THEN 'local'
-                            ELSE 'keyfile' END,
-                       identity_file, proxy_jump, sort_order, background_color,
-                       created_at, updated_at
-                FROM sessions;
-                DROP TABLE sessions;
-                ALTER TABLE sessions_new RENAME TO sessions;
-                COMMIT;
-                """
-            )
-        except Exception:
-            if conn.in_transaction:
-                conn.rollback()
-            raise
-        finally:
-            conn.close()
 
     def all_sessions(self) -> list[Session]:
         with self._connect() as conn:

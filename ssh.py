@@ -184,8 +184,8 @@ def resolve_identity_file(identity_file: str, identity_key_dir: Optional[str]) -
     A bare filename (e.g. "id_ed25519_sk_gan-staging") is resolved against
     the configured key directory, so sessions stay portable — only the one
     directory setting needs to change between machines, not every session.
-    A value that already has directory components (legacy sessions saved
-    before this existed, or a deliberate override) is used as-is.
+    A value that already has directory components (a key picked from outside
+    the key directory) is used as-is.
     """
     p = Path(identity_file)
     if p.is_absolute() or len(p.parts) > 1:
@@ -195,6 +195,27 @@ def resolve_identity_file(identity_file: str, identity_key_dir: Optional[str]) -
     else:
         resolved = identity_file
     return _private_key_for_security_key(resolved)
+
+
+def portable_path(path: str) -> str:
+    """The form of a path to store: anything inside the user's home folder
+    becomes ~/… (forward slashes), which each machine expands to its own home,
+    so synced sessions and settings mean the same thing everywhere. Paths
+    already written with ~, relative paths and paths outside the home folder
+    are left as they are."""
+    text = path.strip()
+    if not text:
+        return text
+    if text == "~" or text.startswith(("~/", "~\\")):
+        return text.replace("\\", "/")
+    candidate = Path(text)
+    if not candidate.is_absolute():
+        return text
+    try:
+        relative = candidate.relative_to(Path.home())
+    except ValueError:
+        return text
+    return "~/" + relative.as_posix() if relative.parts else "~"
 
 
 def _private_key_for_security_key(path: str) -> str:

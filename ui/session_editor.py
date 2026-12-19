@@ -6,7 +6,7 @@ from typing import Callable, Optional
 from models import Session
 from ssh import (
     DEFAULT_IDENTITY_MARKER, HostKeyChangedError, InvalidSessionError,
-    find_ssh, forget_host_key, test_connection, validate_session,
+    find_ssh, forget_host_key, portable_path, test_connection, validate_session,
 )
 from ui import center_on_parent, render, section_header, theme
 
@@ -273,7 +273,7 @@ class SessionEditor(tk.Toplevel):
                 return
             except ValueError:
                 pass
-        self._identity_files.append(path)
+        self._identity_files.append(portable_path(path))
         self._identity_selected = len(self._identity_files) - 1
         self._rebuild_identity_rows()
 
@@ -384,7 +384,7 @@ class SessionEditor(tk.Toplevel):
                 return None
             default_index = self._identity_default if self._identity_default is not None else 0
             identity_file = "\n".join(
-                f"{DEFAULT_IDENTITY_MARKER}{f}" if i == default_index else f
+                f"{DEFAULT_IDENTITY_MARKER}{portable_path(f)}" if i == default_index else portable_path(f)
                 for i, f in enumerate(self._identity_files)
             )
 
